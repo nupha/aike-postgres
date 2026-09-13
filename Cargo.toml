@@ -1,0 +1,27 @@
+[package]
+name = "aike_postgres"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "postgres"
+crate-type = ["cdylib"]
+
+[dependencies]
+zuqe_zapi = { path = "../zuqe-zapi" }
+zuqe_zapi_macros = { path = "../zuqe-zapi-macros" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+deadpool-postgres = "0.14"
+tokio-postgres = { version = "0.7", features = [
+    "with-chrono-0_4",
+    "with-serde_json-1",
+    "with-uuid-1",
+    "array-impls",
+] }
+futures-util = "0.3"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false }
+uuid = "1"
+half = "2"
+bytes = "1"
+log = "0.4"
