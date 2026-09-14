@@ -38,7 +38,7 @@ fn js_value_to_pg<'a>(ctx: ZqCtx<'a>, val: ZqValue<'a>) -> Result<PgParam, ZqErr
         // BigInt is rendered to its decimal text; PG casts it to the target type.
         ZqValueType::BigInt => Ok(PgParam::Text(val.to_js_string(ctx)?.to_utf8_string(ctx)?)),
         ZqValueType::Object => {
-            if val.buf_kind(ctx)?.is_some() {
+            if val.get_buf_type(ctx)?.is_some() {
                 return Ok(PgParam::Bytes(val.buf_bytes(ctx)?));
             }
             if val.is_array(ctx)? {
