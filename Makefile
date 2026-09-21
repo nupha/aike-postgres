@@ -7,7 +7,7 @@ endif
 RUN := AIKE_LIB_PATH=$(CURDIR)/target/debug $(AIKE) -m
 
 build:
-	cargo build
+	mbx build
 	cp target/debug/libpostgres.$(SO_EXT) tests/postgres.aike
 
 test: build
@@ -19,7 +19,7 @@ test: build
 	$(RUN) tests/vector.mjs
 
 clean:
-	cargo clean
+	mbx clean
 	rm -f tests/postgres.aike
 
 .PHONY: build test clean

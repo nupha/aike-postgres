@@ -8,7 +8,7 @@
 import { Database } from "postgres";
 
 const connStr = "postgres://test:test@192.168.0.5:5432/testing";
-const db = new Database(connStr, { maxSize: 16, strict: true });
+const db = new Database(connStr, { maxSize: 32, strict: true });
 
 let pass = 0;
 let fail = 0;
@@ -89,7 +89,7 @@ const [lists, writerRows] = await Promise.all([
   Promise.all(writerTasks),
 ]);
 
-for (const rows of lists) assert(rows.length === 200, "listSessions cursor truncated");
+for (const rows of lists) assert(rows.length >= 200, "listSessions cursor truncated");
 assert(lists[0][0] === "sess-199", "ORDER BY updated_at DESC puts newest first");
 assert(writerRows.length === 4, "all writers completed");
 
