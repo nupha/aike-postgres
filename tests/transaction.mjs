@@ -42,7 +42,9 @@ await sp.rollback();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 30);
 await tx.commit();
 const kept = [];
-for await (const row of db.query("SELECT n FROM ap_tx WHERE n >= 10 ORDER BY n")) {
+for await (const row of db.query(
+  "SELECT n FROM ap_tx WHERE n >= 10 ORDER BY n",
+)) {
   kept.push(row.n);
 }
 assert(
@@ -72,6 +74,31 @@ assert(many.length === 6, "tx.query streams all rows");
 await tx.rollback();
 cnt = await db.queryOne("SELECT count(*)::int AS c FROM ap_tx");
 assert(cnt.c === 5, "rollback after mixed work");
+
+// tx methods throw after commit/rollback
+for (const end of ["commit", "rollback"]) {
+  tx = db.begin();
+  await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 50);
+  await tx[end]();
+  const calls = [
+    () => tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 51),
+    () => tx.queryOne("SELECT n FROM ap_tx WHERE n = $1", 50),
+    () => tx.commit(),
+    () => tx.rollback(),
+  ];
+  for (const fn of calls) {
+    try {
+      await fn();
+      throw Error("expected throw");
+    } catch (e) {
+      assert(
+        String(e).includes("transaction is already closed"),
+        `after ${end}, method throws closed (got: ${e})`,
+      );
+    }
+  }
+  assert(true, `${end} closes tx for further methods`);
+}
 
 await db.execute("DROP TABLE IF EXISTS ap_tx");
 await db.close();
