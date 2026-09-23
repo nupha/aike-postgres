@@ -204,12 +204,16 @@ impl JSTransaction {
         )
     }
 
-    #[zq_method]
-    fn commit<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
+    /// Single body dispatched to both JS names by magic: 0 = COMMIT, 1 =
+    /// ROLLBACK.
+    #[zq_method(name = "commit", magic = 0)]
+    #[zq_method(name = "rollback", magic = 1)]
+    fn commit_or_rollback<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
         let p =
             JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         let inner = p.inner.clone();
+        let sql = if cc.magic() == 0 { "COMMIT" } else { "ROLLBACK" };
         spawn_promise_async(
             ctx,
             async move {
@@ -217,34 +221,7 @@ impl JSTransaction {
                 {
                     let client = guard.as_ref().ok_or_else(closed)?;
                     client
-                        .batch_execute("COMMIT")
-                        .await
-                        .map_err(|e| PgError::db(&e))?;
-                }
-                let _ = guard.take(); // return the connection to the pool
-                Ok(())
-            },
-            |cx, res| match res {
-                Ok(()) => Ok(ZqValue::undefined()),
-                Err(e) => Err(throw_pg_error(cx, e)),
-            },
-        )
-    }
-
-    #[zq_method]
-    fn rollback<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
-        let this = cc.this();
-        let p =
-            JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
-        let inner = p.inner.clone();
-        spawn_promise_async(
-            ctx,
-            async move {
-                let mut guard = inner.client.lock().await;
-                {
-                    let client = guard.as_ref().ok_or_else(closed)?;
-                    client
-                        .batch_execute("ROLLBACK")
+                        .batch_execute(sql)
                         .await
                         .map_err(|e| PgError::db(&e))?;
                 }
