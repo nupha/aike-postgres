@@ -69,10 +69,10 @@ impl JSTransaction {
         let this = cc.this();
         let p =
             JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
-        let sql = cc.arg(0).to_utf8_string(ctx)?;
+        let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let inner = p.inner.clone();
 
@@ -109,10 +109,10 @@ impl JSTransaction {
         let this = cc.this();
         let p =
             JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
-        let sql = cc.arg(0).to_utf8_string(ctx)?;
+        let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let inner = p.inner.clone();
         let safe_integers = p.inner.safe_integers;
@@ -167,10 +167,10 @@ impl JSTransaction {
         let this = cc.this();
         let p =
             JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
-        let sql = cc.arg(0).to_utf8_string(ctx)?;
+        let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let inner = p.inner.clone();
         let safe_integers = p.inner.safe_integers;
@@ -213,7 +213,11 @@ impl JSTransaction {
         let p =
             JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         let inner = p.inner.clone();
-        let sql = if cc.magic() == 0 { "COMMIT" } else { "ROLLBACK" };
+        let sql = if cc.magic() == 0 {
+            "COMMIT"
+        } else {
+            "ROLLBACK"
+        };
         spawn_promise_async(
             ctx,
             async move {

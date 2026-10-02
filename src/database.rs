@@ -83,10 +83,10 @@ pub struct JSDatabase;
 #[allow(non_snake_case)]
 impl JSDatabase {
     fn constructor<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`connStr` is required"));
         }
-        let conn_str = cc.arg(0).to_utf8_string(ctx)?;
+        let conn_str = cc.arg(0).string_read_utf8(ctx)?;
         let mut safe_integers = false;
         let mut strict = false;
         let mut max_size: Option<usize> = None;
@@ -142,10 +142,10 @@ impl JSDatabase {
     fn execute<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
         let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
-        let sql = cc.arg(0).to_utf8_string(ctx)?;
+        let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let pool = p.pool.clone();
         let strict = p.strict;
@@ -168,10 +168,10 @@ impl JSDatabase {
     fn query<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
         let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
-        let sql = cc.arg(0).to_utf8_string(ctx)?;
+        let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let pool = p.pool.clone();
         let strict = p.strict;
@@ -228,10 +228,10 @@ impl JSDatabase {
     fn queryOne<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
         let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
-        if cc.len() < 1 {
+        if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
-        let sql = cc.arg(0).to_utf8_string(ctx)?;
+        let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let pool = p.pool.clone();
         let strict = p.strict;
