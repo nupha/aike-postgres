@@ -7,9 +7,8 @@
 //! Unlike aike-sqlite there is **no per-connection worker thread**: tokio-postgres
 //! clients are async and multiplexed by a shared multi-threaded tokio runtime,
 //! and `deadpool-postgres` owns the connection pool. The JS bridge is zapi's
-//! `spawn_promise_async` (the future runs on the runtime, no per-call OS
-//! thread) and, for streaming queries, a wake-aware channel driving an async
-//! iterator.
+//! `promise_fut_on` (the future runs on the runtime, no per-call OS thread) and,
+//! for streaming queries, a wake-aware channel driving an async iterator.
 
 mod database;
 mod iter;
@@ -41,7 +40,7 @@ pub(crate) fn runtime() -> &'static Runtime {
 /// Bridge a one-shot async DB operation to a JS Promise, running the future on
 /// the shared tokio runtime (no per-call OS thread). `convert` builds the
 /// result (or throws) on the JS thread.
-pub(crate) fn spawn_promise_async<'a, T, F, C>(
+pub(crate) fn promise_fut_on<'a, T, F, C>(
     ctx: ZqCtx<'a>,
     fut: F,
     convert: C,
@@ -51,7 +50,7 @@ where
     F: Future<Output = Result<T, PgError>> + Send + 'static,
     C: for<'b> FnOnce(ZqCtx<'b>, Result<T, PgError>) -> Result<ZqValue<'b>, ZqError> + 'static,
 {
-    ctx.spawn_promise_async(
+    ctx.promise_fut_on(
         fut,
         |fut| {
             runtime().spawn(fut);

@@ -24,7 +24,7 @@ use zuqe_zapi_macros::{zq_class, zq_class_impl, zq_method};
 use crate::iter::{IterMsg, PgIter};
 use crate::util::{build_row, js_args_to_pg, throw_pg_error};
 use crate::value::{bind_params, read_row, PgError, PgVal};
-use crate::{runtime, spawn_promise_async};
+use crate::{promise_fut_on, runtime};
 
 pub(crate) struct TxInner {
     /// `Some` while the transaction is open; `None` after commit/rollback
@@ -76,7 +76,7 @@ impl JSTransaction {
         let params = js_args_to_pg(ctx, &cc, 1)?;
         let inner = p.inner.clone();
 
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             async move {
                 let guard = inner.client.lock().await;
@@ -175,7 +175,7 @@ impl JSTransaction {
         let inner = p.inner.clone();
         let safe_integers = p.inner.safe_integers;
 
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             async move {
                 let guard = inner.client.lock().await;
@@ -218,7 +218,7 @@ impl JSTransaction {
         } else {
             "ROLLBACK"
         };
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             async move {
                 let mut guard = inner.client.lock().await;
@@ -292,7 +292,7 @@ impl JSSavepoint {
         let p = JSSavepoint::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
         let inner = p.inner.clone();
         let name = p.name.clone();
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             async move {
                 let guard = inner.client.lock().await;
@@ -315,7 +315,7 @@ impl JSSavepoint {
         let p = JSSavepoint::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
         let inner = p.inner.clone();
         let name = p.name.clone();
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             async move {
                 let guard = inner.client.lock().await;

@@ -4,7 +4,7 @@
 //! Database class: owns a `deadpool-postgres` pool and the statement methods.
 //!
 //! No worker thread — every method drives its own async work on the module's
-//! shared tokio runtime, bridged to JS through `spawn_promise` (one-shot) or a
+//! shared tokio runtime, bridged to JS through `promise_fut_on` (one-shot) or a
 //! wake-aware channel (streaming `query`).
 
 use deadpool_postgres::{Manager, Pool, Runtime};
@@ -16,7 +16,7 @@ use zuqe_zapi_macros::{zq_class, zq_class_impl, zq_method};
 
 use crate::{
     iter::{IterMsg, PgIter},
-    runtime, spawn_promise_async,
+    promise_fut_on, runtime,
     transaction::{JSTransaction, Transaction},
     util::{build_row, js_args_to_pg, throw_pg_error},
     value::{bind_params, read_row, PgError, PgParam, PgVal},
@@ -150,7 +150,7 @@ impl JSDatabase {
         let pool = p.pool.clone();
         let strict = p.strict;
 
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             exec_sql(pool, sql, params, strict),
             move |cx, res| match res {
@@ -237,7 +237,7 @@ impl JSDatabase {
         let strict = p.strict;
         let safe_integers = p.safe_integers;
 
-        spawn_promise_async(
+        promise_fut_on(
             ctx,
             fetch_one(pool, sql, params, strict),
             move |cx, res| match res {
