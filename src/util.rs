@@ -4,6 +4,8 @@
 //! JS ↔ Rust conversions and error mapping. All functions here run on the JS
 //! thread (they build/read JS values).
 
+use std::mem::size_of;
+
 use serde_json::Value as Json;
 use zuqe_zapi::*;
 
@@ -66,12 +68,12 @@ fn js_value_to_pg<'a>(ctx: ZqCtx<'a>, val: ZqValue<'a>) -> Result<PgParam, ZqErr
 /// Recognize a `{ dim, indices, values }` object as a sparse vector; anything
 /// else is `None` (and remains a plain JSON object).
 fn try_sparse<'a>(ctx: ZqCtx<'a>, val: ZqValue<'a>) -> Result<Option<SparseData>, ZqError> {
-    let dim = val.get_str(ctx, "dim")?;
+    let dim = val.get_property_str(ctx, "dim")?;
     if dim.is_undefined() {
         return Ok(None);
     }
-    let indices = val.get_str(ctx, "indices")?;
-    let values = val.get_str(ctx, "values")?;
+    let indices = val.get_property_str(ctx, "indices")?;
+    let values = val.get_property_str(ctx, "values")?;
     if indices.is_undefined() || values.is_undefined() {
         return Ok(None);
     }
@@ -96,18 +98,32 @@ fn try_sparse<'a>(ctx: ZqCtx<'a>, val: ZqValue<'a>) -> Result<Option<SparseData>
     }))
 }
 
-/// Build a JS row object from `(column, value)` pairs.
+/// Build a JS row object from a statement's column names and one row's values.
+///
+/// Names and values are separate slices so a streaming caller can reuse one
+/// name list across every row. A value with no name at its position falls back
+/// to `"col"` rather than being dropped.
 pub(crate) fn build_row<'a>(
     ctx: ZqCtx<'a>,
-    entries: &[(String, PgVal)],
+    column_names: &[String],
+    values: &[PgVal],
     safe_integers: bool,
 ) -> Result<ZqValue<'a>, ZqError> {
     let obj = ZqValue::new_object(ctx)?;
-    for (name, val) in entries {
-        obj.set_str(ctx, name, pgval_to_js(ctx, val, safe_integers)?)?;
+    for (i, val) in values.iter().enumerate() {
+        let name = column_names.get(i).map(|s| s.as_str()).unwrap_or("col");
+        obj.set_property_str(ctx, name, pgval_to_js(ctx, val, safe_integers)?)?;
     }
     Ok(obj)
 }
+
+/// Native-endian byte width of the pgvector scalar types a row can carry.
+///
+/// Each is spelled as `size_of` rather than a literal so the buffer capacity
+/// and the typed array it feeds cannot drift apart.
+const F32_BYTES: usize = size_of::<f32>();
+const F16_BYTES: usize = size_of::<u16>();
+const I32_BYTES: usize = size_of::<i32>();
 
 fn pgval_to_js<'a>(
     ctx: ZqCtx<'a>,
@@ -129,7 +145,7 @@ fn pgval_to_js<'a>(
         PgVal::Bytes(b) => ZqValue::new_buf(ctx, ZqBufKind::TypedArrayUint8, b),
         // Embeddings as a compact Float32Array (4 bytes/dim), not a JS array.
         PgVal::Vector(v) => {
-            let mut bytes = Vec::with_capacity(v.len() * 4);
+            let mut bytes = Vec::with_capacity(v.len() * F32_BYTES);
             for x in v {
                 bytes.extend_from_slice(&x.to_ne_bytes());
             }
@@ -137,7 +153,7 @@ fn pgval_to_js<'a>(
         }
         // halfvec -> Float16Array (raw f16 bits).
         PgVal::Half(v) => {
-            let mut bytes = Vec::with_capacity(v.len() * 2);
+            let mut bytes = Vec::with_capacity(v.len() * F16_BYTES);
             for x in v {
                 bytes.extend_from_slice(&x.to_ne_bytes());
             }
@@ -146,21 +162,21 @@ fn pgval_to_js<'a>(
         // sparsevec -> { dim, indices: Int32Array, values: Float32Array }.
         PgVal::Sparse(s) => {
             let obj = ZqValue::new_object(ctx)?;
-            obj.set_str(ctx, "dim", ZqValue::number(s.dim as f64))?;
-            let mut ib = Vec::with_capacity(s.indices.len() * 4);
+            obj.set_property_str(ctx, "dim", ZqValue::number(s.dim as f64))?;
+            let mut ib = Vec::with_capacity(s.indices.len() * I32_BYTES);
             for i in &s.indices {
                 ib.extend_from_slice(&i.to_ne_bytes());
             }
-            obj.set_str(
+            obj.set_property_str(
                 ctx,
                 "indices",
                 ZqValue::new_buf(ctx, ZqBufKind::TypedArrayInt32, &ib)?,
             )?;
-            let mut vb = Vec::with_capacity(s.values.len() * 4);
+            let mut vb = Vec::with_capacity(s.values.len() * F32_BYTES);
             for v in &s.values {
                 vb.extend_from_slice(&v.to_ne_bytes());
             }
-            obj.set_str(
+            obj.set_property_str(
                 ctx,
                 "values",
                 ZqValue::new_buf(ctx, ZqBufKind::TypedArrayFloat32, &vb)?,
@@ -195,7 +211,7 @@ fn json_to_js<'a>(ctx: ZqCtx<'a>, val: &Json) -> Result<ZqValue<'a>, ZqError> {
         Json::Object(map) => {
             let obj = ZqValue::new_object(ctx)?;
             for (k, v) in map {
-                obj.set_str(ctx, k, json_to_js(ctx, v)?)?;
+                obj.set_property_str(ctx, k, json_to_js(ctx, v)?)?;
             }
             Ok(obj)
         }

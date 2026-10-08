@@ -8,7 +8,8 @@
 //! clients are async and multiplexed by a shared multi-threaded tokio runtime,
 //! and `deadpool-postgres` owns the connection pool. The JS bridge is zapi's
 //! `promise_fut_on` (the future runs on the runtime, no per-call OS thread) and,
-//! for streaming queries, a wake-aware channel driving an async iterator.
+//! for streaming queries, a wake-aware channel driving an async iterator —
+//! rows cross it in batches, mirroring aike-sqlite's `FetchRows` protocol.
 
 mod database;
 mod iter;
@@ -16,8 +17,8 @@ mod transaction;
 mod util;
 mod value;
 
-use std::future::Future;
-use std::sync::OnceLock;
+use std::{future::Future, sync::OnceLock};
+
 use tokio::runtime::{Builder, Runtime};
 use zuqe_zapi::{ZqCtx, ZqError, ZqValue};
 use zuqe_zapi_macros::zq_module;

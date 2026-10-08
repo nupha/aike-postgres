@@ -13,8 +13,10 @@ use bytes::BytesMut;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use half::f16;
 use serde_json::Value as Json;
-use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type};
-use tokio_postgres::Row;
+use tokio_postgres::{
+    types::{Format, FromSql, IsNull, Kind, ToSql, Type},
+    Row,
+};
 use uuid::Uuid;
 
 /// An error produced while preparing/executing a statement.
@@ -207,7 +209,12 @@ impl<'a> FromSql<'a> for Vector {
         let mut v = Vec::with_capacity(dim);
         for i in 0..dim {
             let o = 4 + i * 4;
-            v.push(f32::from_be_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]));
+            v.push(f32::from_be_bytes([
+                raw[o],
+                raw[o + 1],
+                raw[o + 2],
+                raw[o + 3],
+            ]));
         }
         Ok(Vector(v))
     }
@@ -267,7 +274,12 @@ impl<'a> FromSql<'a> for Sparse {
         }
         for i in 0..nnz {
             let o = 12 + nnz * 4 + i * 4;
-            values.push(f32::from_be_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]));
+            values.push(f32::from_be_bytes([
+                raw[o],
+                raw[o + 1],
+                raw[o + 2],
+                raw[o + 3],
+            ]));
         }
         Ok(Sparse(SparseData {
             dim,
@@ -397,14 +409,21 @@ fn conv<T: Into<PgVal>>(o: Option<T>) -> PgVal {
     }
 }
 
-/// Read every column of `row` into Rust-side values, preserving column names.
-pub(crate) fn read_row(row: &Row) -> Result<Vec<(String, PgVal)>, PgError> {
-    let mut out = Vec::with_capacity(row.len());
-    for i in 0..row.len() {
-        let name = row.columns()[i].name().to_string();
-        out.push((name, read_cell(row, i)?));
-    }
-    Ok(out)
+/// Column names of `row`, in order.
+///
+/// Only the one-shot paths (`queryOne`) need these: the streaming path sends the
+/// prepared statement's names once, up front, and reuses them for every row.
+pub(crate) fn row_names(row: &Row) -> Vec<String> {
+    row.columns().iter().map(|c| c.name().to_string()).collect()
+}
+
+/// Read every column of `row` into Rust-side values.
+///
+/// Names are deliberately not included — see [`row_names`]. Reading them here
+/// would allocate one `String` per column per row only for the caller to drop
+/// it again.
+pub(crate) fn read_values(row: &Row) -> Result<Vec<PgVal>, PgError> {
+    (0..row.len()).map(|i| read_cell(row, i)).collect()
 }
 
 fn read_cell(row: &Row, idx: usize) -> Result<PgVal, PgError> {
@@ -557,23 +576,29 @@ pub(crate) fn bind_params(
     strict: bool,
 ) -> Result<Vec<BoundParam>, PgError> {
     if params.len() != types.len() {
-        if strict {
-            return Err(PgError::ParamCount {
-                expected: types.len(),
-                got: params.len(),
-            });
-        }
-        return Err(PgError::other(format!(
+        // The count is always enforced — the server would reject it anyway.
+        // `strict` picks how it is reported: a RangeError naming the two
+        // counts, or a plain message. Both carry the same text.
+        let msg = format!(
             "expected {} bound parameter(s), got {}",
             types.len(),
             params.len()
-        )));
+        );
+        if strict {
+            Err(PgError::ParamCount {
+                expected: types.len(),
+                got: params.len(),
+            })
+        } else {
+            Err(PgError::Other(msg))
+        }
+    } else {
+        params
+            .iter()
+            .zip(types)
+            .map(|(p, t)| render_bound(p, t))
+            .collect()
     }
-    params
-        .iter()
-        .zip(types)
-        .map(|(p, t)| render_bound(p, t))
-        .collect()
 }
 
 fn is_pgvector_type(ty: &Type) -> bool {
@@ -704,7 +729,9 @@ fn render_sparse(p: &PgParam) -> Result<SparseData, PgError> {
 /// element written in its type's canonical text form.
 fn render_custom_array(p: &PgParam, elem: &Type) -> Result<String, PgError> {
     let PgParam::Array { items, .. } = p else {
-        return Err(PgError::other("expected an array for a pgvector array column"));
+        return Err(PgError::other(
+            "expected an array for a pgvector array column",
+        ));
     };
     let mut s = String::from("{");
     for (i, it) in items.iter().enumerate() {

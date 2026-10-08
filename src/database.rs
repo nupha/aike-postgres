@@ -5,21 +5,21 @@
 //!
 //! No worker thread — every method drives its own async work on the module's
 //! shared tokio runtime, bridged to JS through `promise_fut_on` (one-shot) or a
-//! wake-aware channel (streaming `query`).
+//! wake-aware channel (streaming `query`). `query` only has to hand `iter`'s
+//! `stream_query` a client; the prepare-and-stream protocol lives in one place,
+//! shared with the transaction path.
 
 use deadpool_postgres::{Manager, Pool, Runtime};
-use futures_util::StreamExt;
-use tokio_postgres::types::ToSql;
-use tokio_postgres::NoTls;
+use tokio_postgres::{types::ToSql, NoTls};
 use zuqe_zapi::*;
 use zuqe_zapi_macros::{zq_class, zq_class_impl, zq_method};
 
 use crate::{
-    iter::{IterMsg, PgIter},
+    iter::{stream_query, IterMsg, PgIter},
     promise_fut_on, runtime,
     transaction::{JSTransaction, Transaction},
     util::{build_row, js_args_to_pg, throw_pg_error},
-    value::{bind_params, read_row, PgError, PgParam, PgVal},
+    value::{bind_params, read_values, row_names, PgError, PgParam, PgVal},
 };
 
 pub(crate) struct DatabasePayload {
@@ -55,7 +55,7 @@ async fn fetch_one(
     sql: String,
     params: Vec<PgParam>,
     strict: bool,
-) -> Result<Option<Vec<(String, PgVal)>>, PgError> {
+) -> Result<Option<(Vec<String>, Vec<PgVal>)>, PgError> {
     let client = pool
         .get()
         .await
@@ -71,7 +71,7 @@ async fn fetch_one(
         .await
         .map_err(|e| PgError::db(&e))?;
     match rows.first() {
-        Some(row) => Ok(Some(read_row(row)?)),
+        Some(row) => Ok(Some((row_names(row), read_values(row)?))),
         None => Ok(None),
     }
 }
@@ -94,7 +94,7 @@ impl JSDatabase {
         if cc.len() > 1 {
             let opts = cc.arg(1);
             if !opts.is_undefined() {
-                if let Ok(v) = opts.get_str(ctx, "maxSize") {
+                if let Ok(v) = opts.get_property_str(ctx, "maxSize") {
                     if !v.is_undefined() {
                         let n = v.to_i64(ctx)?;
                         if n <= 0 {
@@ -103,12 +103,12 @@ impl JSDatabase {
                         max_size = Some(n as usize);
                     }
                 }
-                if let Ok(v) = opts.get_str(ctx, "safeIntegers") {
+                if let Ok(v) = opts.get_property_str(ctx, "safeIntegers") {
                     if !v.is_undefined() {
                         safe_integers = v.to_bool(ctx)?;
                     }
                 }
-                if let Ok(v) = opts.get_str(ctx, "strict") {
+                if let Ok(v) = opts.get_property_str(ctx, "strict") {
                     if !v.is_undefined() {
                         strict = v.to_bool(ctx)?;
                     }
@@ -156,7 +156,7 @@ impl JSDatabase {
             move |cx, res| match res {
                 Ok(changes) => {
                     let obj = ZqValue::new_object(cx)?;
-                    obj.set_str(cx, "changes", ZqValue::number(changes as f64))?;
+                    obj.set_property_str(cx, "changes", ZqValue::number(changes as f64))?;
                     Ok(obj)
                 }
                 Err(e) => Err(throw_pg_error(cx, e)),
@@ -179,44 +179,10 @@ impl JSDatabase {
 
         let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
         runtime().spawn(async move {
-            let result: Result<(), PgError> = async {
-                let client = pool
-                    .get()
-                    .await
-                    .map_err(|e| PgError::other(e.to_string()))?;
-                let stmt = client
-                    .prepare_cached(&sql)
-                    .await
-                    .map_err(|e| PgError::db(&e))?;
-                let bind = bind_params(&params, stmt.params(), strict)?;
-                let _ = tx.send(IterMsg::Meta(
-                    stmt.columns()
-                        .iter()
-                        .map(|c| c.name().to_string())
-                        .collect(),
-                ));
-                let mut stream = Box::pin(
-                    client
-                        .query_raw(&stmt, bind.iter())
-                        .await
-                        .map_err(|e| PgError::db(&e))?,
-                );
-                while let Some(row) = stream.next().await {
-                    let row = row.map_err(|e| PgError::db(&e))?;
-                    let values = read_row(&row)?.into_iter().map(|(_, v)| v).collect();
-                    if tx.send(IterMsg::Row(values)).is_err() {
-                        return Ok(());
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            match result {
-                Ok(()) => {
-                    let _ = tx.send(IterMsg::Done);
-                }
+            match pool.get().await {
+                Ok(client) => stream_query(&client, sql, params, strict, &tx).await,
                 Err(e) => {
-                    let _ = tx.send(IterMsg::Error(e));
+                    let _ = tx.send(IterMsg::Error(PgError::other(e.to_string())));
                 }
             }
         });
@@ -241,7 +207,7 @@ impl JSDatabase {
             ctx,
             fetch_one(pool, sql, params, strict),
             move |cx, res| match res {
-                Ok(Some(row)) => build_row(cx, &row, safe_integers),
+                Ok(Some((names, values))) => build_row(cx, &names, &values, safe_integers),
                 Ok(None) => Ok(ZqValue::null()),
                 Err(e) => Err(throw_pg_error(cx, e)),
             },
@@ -261,7 +227,7 @@ impl JSDatabase {
             .block_on(async { client.batch_execute("BEGIN").await })
             .map_err(|e| throw_pg_error(ctx, PgError::db(&e)))?;
 
-        JSTransaction::new_instance(ctx, Transaction::new(client, p.safe_integers))
+        JSTransaction::new_instance(ctx, Transaction::new(client, p.safe_integers, p.strict))
     }
 
     #[zq_method(name = "close")]

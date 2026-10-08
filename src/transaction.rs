@@ -8,6 +8,10 @@
 //! tokio mutex. `BEGIN`/`COMMIT`/`ROLLBACK` and savepoints are issued manually.
 //! `commit()`/`rollback()` hand the connection back to the pool so a completed
 //! transaction never keeps a pool slot until GC.
+//!
+//! Statement handling mirrors the pooled path (`crate::database`), except that
+//! the client is already reserved — so `execute`/`query`/`queryOne` differ only
+//! in how they obtain it, and share `iter::stream_query` for streaming.
 
 use std::sync::{
     atomic::{AtomicU32, Ordering},
@@ -15,22 +19,27 @@ use std::sync::{
 };
 
 use deadpool_postgres::Client;
-use futures_util::StreamExt;
 use tokio::sync::Mutex;
 use tokio_postgres::types::ToSql;
 use zuqe_zapi::*;
 use zuqe_zapi_macros::{zq_class, zq_class_impl, zq_method};
 
-use crate::iter::{IterMsg, PgIter};
-use crate::util::{build_row, js_args_to_pg, throw_pg_error};
-use crate::value::{bind_params, read_row, PgError, PgVal};
-use crate::{promise_fut_on, runtime};
+use crate::{
+    iter::{stream_query, IterMsg, PgIter},
+    promise_fut_on, runtime,
+    util::{build_row, js_args_to_pg, throw_pg_error},
+    value::{bind_params, read_values, row_names, PgError, PgVal},
+};
 
 pub(crate) struct TxInner {
     /// `Some` while the transaction is open; `None` after commit/rollback
     /// (the client has then gone back to the pool).
     client: Mutex<Option<Client>>,
     safe_integers: bool,
+    /// Mirrors the owning Database's setting. Carried here so a transaction
+    /// enforces the same binding-count rule as the pool path — it used to
+    /// hardcode `false`, which silently disabled `strict` inside transactions.
+    strict: bool,
     next_savepoint: AtomicU32,
 }
 
@@ -39,11 +48,12 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    pub(crate) fn new(client: Client, safe_integers: bool) -> Self {
+    pub(crate) fn new(client: Client, safe_integers: bool, strict: bool) -> Self {
         Self {
             inner: Arc::new(TxInner {
                 client: Mutex::new(Some(client)),
                 safe_integers,
+                strict,
                 next_savepoint: AtomicU32::new(1),
             }),
         }
@@ -85,7 +95,7 @@ impl JSTransaction {
                     .prepare_cached(&sql)
                     .await
                     .map_err(|e| PgError::db(&e))?;
-                let bind = bind_params(&params, stmt.params(), false)?;
+                let bind = bind_params(&params, stmt.params(), inner.strict)?;
                 let refs: Vec<&(dyn ToSql + Sync)> =
                     bind.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
                 client
@@ -96,7 +106,7 @@ impl JSTransaction {
             move |cx, res| match res {
                 Ok(changes) => {
                     let obj = ZqValue::new_object(cx)?;
-                    obj.set_str(cx, "changes", ZqValue::number(changes as f64))?;
+                    obj.set_property_str(cx, "changes", ZqValue::number(changes as f64))?;
                     Ok(obj)
                 }
                 Err(e) => Err(throw_pg_error(cx, e)),
@@ -119,42 +129,13 @@ impl JSTransaction {
 
         let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
         runtime().spawn(async move {
-            let result: Result<(), PgError> = async {
-                let guard = inner.client.lock().await;
-                let client = guard.as_ref().ok_or_else(closed)?;
-                let stmt = client
-                    .prepare_cached(&sql)
-                    .await
-                    .map_err(|e| PgError::db(&e))?;
-                let bind = bind_params(&params, stmt.params(), false)?;
-                let _ = tx.send(IterMsg::Meta(
-                    stmt.columns()
-                        .iter()
-                        .map(|c| c.name().to_string())
-                        .collect(),
-                ));
-                let mut stream = Box::pin(
-                    client
-                        .query_raw(&stmt, bind.iter())
-                        .await
-                        .map_err(|e| PgError::db(&e))?,
-                );
-                while let Some(row) = stream.next().await {
-                    let row = row.map_err(|e| PgError::db(&e))?;
-                    let values = read_row(&row)?.into_iter().map(|(_, v)| v).collect();
-                    if tx.send(IterMsg::Row(values)).is_err() {
-                        return Ok(());
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            match result {
-                Ok(()) => {
-                    let _ = tx.send(IterMsg::Done);
-                }
-                Err(e) => {
-                    let _ = tx.send(IterMsg::Error(e));
+            // One client for the whole transaction, so the cursor and any
+            // statement issued while it is open share the same connection.
+            let guard = inner.client.lock().await;
+            match guard.as_ref() {
+                Some(client) => stream_query(client, sql, params, inner.strict, &tx).await,
+                None => {
+                    let _ = tx.send(IterMsg::Error(closed()));
                 }
             }
         });
@@ -184,7 +165,7 @@ impl JSTransaction {
                     .prepare_cached(&sql)
                     .await
                     .map_err(|e| PgError::db(&e))?;
-                let bind = bind_params(&params, stmt.params(), false)?;
+                let bind = bind_params(&params, stmt.params(), inner.strict)?;
                 let refs: Vec<&(dyn ToSql + Sync)> =
                     bind.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
                 let rows = client
@@ -192,12 +173,12 @@ impl JSTransaction {
                     .await
                     .map_err(|e| PgError::db(&e))?;
                 match rows.first() {
-                    Some(row) => Ok(Some(read_row(row)?)),
-                    None => Ok(None::<Vec<(String, PgVal)>>),
+                    Some(row) => Ok(Some((row_names(row), read_values(row)?))),
+                    None => Ok(None::<(Vec<String>, Vec<PgVal>)>),
                 }
             },
             move |cx, res| match res {
-                Ok(Some(row)) => build_row(cx, &row, safe_integers),
+                Ok(Some((names, values))) => build_row(cx, &names, &values, safe_integers),
                 Ok(None) => Ok(ZqValue::null()),
                 Err(e) => Err(throw_pg_error(cx, e)),
             },

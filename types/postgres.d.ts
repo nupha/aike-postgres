@@ -1,10 +1,22 @@
+/**
+ * Server-side errors are reported as a `RangeError` when their SQLSTATE is a
+ * data-exception (`22xxx`) or integrity-constraint (`23xxx`) class, and as a
+ * `TypeError` otherwise. The message always carries the SQLSTATE.
+ */
 declare module "postgres" {
   export interface DatabaseOptions {
     /** Maximum number of pooled connections (defaults to the deadpool default). */
     maxSize?: number;
     /** Return 64-bit integers as bigint instead of number. */
     safeIntegers?: boolean;
-    /** Enforce an exact match between bindings and the statement's parameters. */
+    /**
+     * Enforce an exact match between bindings and the statement's parameters.
+     *
+     * The count is always checked — the server would reject a mismatch anyway.
+     * This flag only selects how a mismatch is reported: with `true` it is a
+     * `RangeError` naming both counts, otherwise a `TypeError` carrying the
+     * same text. Applies to `Transaction` and `Savepoint` statements too.
+     */
     strict?: boolean;
   }
 
