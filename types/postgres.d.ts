@@ -5,7 +5,10 @@
  */
 declare module "postgres" {
   export interface DatabaseOptions {
-    /** Maximum number of pooled connections (defaults to the deadpool default). */
+    /**
+     * Maximum number of pooled connections.
+     * If unset, defaults to 2 × the machine's CPU core count.
+     */
     maxSize?: number;
     /** Return 64-bit integers as bigint instead of number. */
     safeIntegers?: boolean;
@@ -20,7 +23,7 @@ declare module "postgres" {
     strict?: boolean;
   }
 
-  export interface Changes {
+  export interface ExecResult {
     /** Number of rows affected by the statement. */
     changes: number;
   }
@@ -28,40 +31,99 @@ declare module "postgres" {
   export class Database {
     constructor(connStr: string, options?: DatabaseOptions);
 
-    execute(sql: string, ...bindings: unknown[]): Promise<Changes>;
+    /**
+     * Run a statement in autocommit mode: the call is its own single-statement
+     * transaction — committed on success, rolled back on failure. Separate
+     * calls are separate transactions.
+     *
+     * @param sql Statement text with positional parameters ($1, $2, …).
+     * @param bindings Values bound to $1, $2, … in order; must match the
+     *                 statement's parameter count.
+     * Resolves with `{ changes }`: rows affected (`0` for DDL or no match).
+     */
+    execute(sql: string, ...bindings: unknown[]): Promise<ExecResult>;
+
+    /**
+     * Run a query in autocommit mode (its own single-statement transaction)
+     * and stream its rows lazily with `for await`.
+     *
+     * @param sql Statement text with positional parameters ($1, $2, …).
+     * @param bindings Values bound to $1, $2, … in order.
+     * Yields one plain object per row, keyed by column name. An open cursor
+     * holds one pooled connection; early `break` is safe.
+     */
     query<Row = Record<string, unknown>>(
       sql: string,
       ...bindings: unknown[]
     ): AsyncIterableIterator<Row>;
+
+    /**
+     * Run a query in autocommit mode (its own single-statement transaction)
+     * and return its first row.
+     *
+     * @param sql Statement text with positional parameters ($1, $2, …).
+     * @param bindings Values bound to $1, $2, … in order.
+     * Resolves with the first row as an object, or `null` when empty.
+     */
     queryOne<Row = Record<string, unknown>>(
       sql: string,
       ...bindings: unknown[]
     ): Promise<Row | null>;
 
+    /**
+     * Start a transaction: checks out a dedicated pooled connection and
+     * issues `BEGIN`. Synchronous — waits for a free connection.
+     */
     begin(): Transaction;
 
     close(): void;
   }
 
   export class Transaction {
-    execute(sql: string, ...bindings: unknown[]): Promise<Changes>;
+    /** Created by `Database.begin()`; the constructor always throws. */
+    private constructor();
+
+    /**
+     * Like `Database.execute`, but runs inside the transaction: it is
+     * committed or rolled back together with it, and it sees the
+     * transaction's own uncommitted writes.
+     */
+    execute(sql: string, ...bindings: unknown[]): Promise<ExecResult>;
+
+    /**
+     * Like `Database.query`, but runs inside the transaction (sees its
+     * uncommitted writes); statements in one transaction are serialized.
+     */
     query<Row = Record<string, unknown>>(
       sql: string,
       ...bindings: unknown[]
     ): AsyncIterableIterator<Row>;
+
+    /**
+     * Like `Database.queryOne`, but runs inside the transaction (sees its
+     * uncommitted writes).
+     */
     queryOne<Row = Record<string, unknown>>(
       sql: string,
       ...bindings: unknown[]
     ): Promise<Row | null>;
 
+    /** Created by `Transaction.savepoint()`; synchronous. */
     savepoint(): Savepoint;
 
+    /** End the transaction and return the connection to the pool. */
     commit(): Promise<void>;
+    /** Discard the transaction and return the connection to the pool. */
     rollback(): Promise<void>;
   }
 
   export class Savepoint {
+    /** Created by `Transaction.savepoint()`; the constructor always throws. */
+    private constructor();
+
+    /** Undo everything executed since this savepoint. */
     rollback(): Promise<void>;
+    /** Keep the work since this savepoint and drop the savepoint. */
     release(): Promise<void>;
   }
 }
