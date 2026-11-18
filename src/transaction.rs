@@ -22,7 +22,7 @@ use deadpool_postgres::Client;
 use tokio::sync::Mutex;
 use tokio_postgres::types::ToSql;
 use zuqe_zapi::*;
-use zuqe_zapi_macros::{zq_class, zq_class_impl, zq_method};
+use zuqe_zapi::macros::{zq_class, zq_class_impl, zq_method};
 
 use crate::{
     iter::{stream_query, IterMsg, PgIter},
@@ -77,14 +77,13 @@ impl JSTransaction {
     #[zq_method]
     fn execute<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p =
-            JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
+        let inner = JSTransaction::with_payload(this, |p| p.inner.clone())
+            .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
-        let inner = p.inner.clone();
 
         promise_fut_on(
             ctx,
@@ -117,15 +116,14 @@ impl JSTransaction {
     #[zq_method]
     fn query<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p =
-            JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
+        let (inner, safe_integers) =
+            JSTransaction::with_payload(this, |p| (p.inner.clone(), p.inner.safe_integers))
+                .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
-        let inner = p.inner.clone();
-        let safe_integers = p.inner.safe_integers;
 
         let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
         runtime().spawn(async move {
@@ -146,15 +144,14 @@ impl JSTransaction {
     #[zq_method]
     fn queryOne<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p =
-            JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
+        let (inner, safe_integers) =
+            JSTransaction::with_payload(this, |p| (p.inner.clone(), p.inner.safe_integers))
+                .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
-        let inner = p.inner.clone();
-        let safe_integers = p.inner.safe_integers;
 
         promise_fut_on(
             ctx,
@@ -191,9 +188,8 @@ impl JSTransaction {
     #[zq_method(name = "rollback", magic = 1)]
     fn commit_or_rollback<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p =
-            JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
-        let inner = p.inner.clone();
+        let inner = JSTransaction::with_payload(this, |p| p.inner.clone())
+            .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         let sql = if cc.magic() == 0 {
             "COMMIT"
         } else {
@@ -223,12 +219,14 @@ impl JSTransaction {
     #[zq_method]
     fn savepoint<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p =
-            JSTransaction::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Transaction"))?;
-
-        let n = p.inner.next_savepoint.fetch_add(1, Ordering::SeqCst);
+        let (n, inner) = JSTransaction::with_payload(this, |p| {
+            (
+                p.inner.next_savepoint.fetch_add(1, Ordering::SeqCst),
+                p.inner.clone(),
+            )
+        })
+        .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         let name = format!("sp_{n}");
-        let inner = p.inner.clone();
         runtime()
             .block_on(async {
                 let guard = inner.client.lock().await;
@@ -240,7 +238,7 @@ impl JSTransaction {
             })
             .map_err(|e| throw_pg_error(ctx, e))?;
 
-        JSSavepoint::new_instance(ctx, Savepoint::new(name, p.inner.clone()))
+        JSSavepoint::new_instance(ctx, Savepoint::new(name, inner.clone()))
     }
 }
 
@@ -270,9 +268,8 @@ impl JSSavepoint {
     #[zq_method]
     fn rollback<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSSavepoint::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
-        let inner = p.inner.clone();
-        let name = p.name.clone();
+        let (inner, name) = JSSavepoint::with_payload(this, |p| (p.inner.clone(), p.name.clone()))
+            .ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
         promise_fut_on(
             ctx,
             async move {
@@ -293,9 +290,8 @@ impl JSSavepoint {
     #[zq_method]
     fn release<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSSavepoint::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
-        let inner = p.inner.clone();
-        let name = p.name.clone();
+        let (inner, name) = JSSavepoint::with_payload(this, |p| (p.inner.clone(), p.name.clone()))
+            .ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
         promise_fut_on(
             ctx,
             async move {

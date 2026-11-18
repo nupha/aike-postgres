@@ -21,7 +21,7 @@ use std::{future::Future, sync::OnceLock};
 
 use tokio::runtime::{Builder, Runtime};
 use zuqe_zapi::{ZqCtx, ZqError, ZqValue};
-use zuqe_zapi_macros::zq_module;
+use zuqe_zapi::macros::zq_module;
 
 use value::PgError;
 

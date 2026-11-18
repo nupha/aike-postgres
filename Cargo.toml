@@ -15,8 +15,7 @@ name = "postgres"
 crate-type = ["cdylib"]
 
 [dependencies]
-zuqe_zapi = "0.4.0"
-zuqe_zapi_macros = "0.4.0"
+zuqe_zapi = "0.6.0"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 deadpool-postgres = "0.14"
 tokio-postgres = { version = "0.7", features = [

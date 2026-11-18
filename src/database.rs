@@ -12,7 +12,7 @@
 use deadpool_postgres::{Manager, Pool, Runtime};
 use tokio_postgres::{types::ToSql, NoTls};
 use zuqe_zapi::*;
-use zuqe_zapi_macros::{zq_class, zq_class_impl, zq_method};
+use zuqe_zapi::macros::{zq_class, zq_class_impl, zq_method};
 
 use crate::{
     iter::{stream_query, IterMsg, PgIter},
@@ -141,14 +141,13 @@ impl JSDatabase {
     #[zq_method]
     fn execute<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
+        let (pool, strict) = JSDatabase::with_payload(this, |p| (p.pool.clone(), p.strict))
+            .ok_or_else(|| ctx.throw_type("not a Database"))?;
         if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
-        let pool = p.pool.clone();
-        let strict = p.strict;
 
         promise_fut_on(
             ctx,
@@ -167,15 +166,14 @@ impl JSDatabase {
     #[zq_method]
     fn query<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
+        let (pool, strict, safe_integers) =
+            JSDatabase::with_payload(this, |p| (p.pool.clone(), p.strict, p.safe_integers))
+                .ok_or_else(|| ctx.throw_type("not a Database"))?;
         if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
-        let pool = p.pool.clone();
-        let strict = p.strict;
-        let safe_integers = p.safe_integers;
 
         let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
         runtime().spawn(async move {
@@ -193,15 +191,14 @@ impl JSDatabase {
     #[zq_method]
     fn queryOne<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
+        let (pool, strict, safe_integers) =
+            JSDatabase::with_payload(this, |p| (p.pool.clone(), p.strict, p.safe_integers))
+                .ok_or_else(|| ctx.throw_type("not a Database"))?;
         if cc.is_empty() {
             return Err(ctx.throw_type("`sql` is required"));
         }
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
-        let pool = p.pool.clone();
-        let strict = p.strict;
-        let safe_integers = p.safe_integers;
 
         promise_fut_on(
             ctx,
@@ -217,9 +214,10 @@ impl JSDatabase {
     #[zq_method]
     fn begin<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
+        let (pool, safe_integers, strict) =
+            JSDatabase::with_payload(this, |p| (p.pool.clone(), p.safe_integers, p.strict))
+                .ok_or_else(|| ctx.throw_type("not a Database"))?;
 
-        let pool = p.pool.clone();
         let client = runtime()
             .block_on(async { pool.get().await })
             .map_err(|e| ctx.throw_type(&format!("failed to acquire connection: {e}")))?;
@@ -227,14 +225,14 @@ impl JSDatabase {
             .block_on(async { client.batch_execute("BEGIN").await })
             .map_err(|e| throw_pg_error(ctx, PgError::db(&e)))?;
 
-        JSTransaction::new_instance(ctx, Transaction::new(client, p.safe_integers, p.strict))
+        JSTransaction::new_instance(ctx, Transaction::new(client, safe_integers, strict))
     }
 
     #[zq_method(name = "close")]
     fn close<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
-        let p = JSDatabase::payload(ctx, this).ok_or_else(|| ctx.throw_type("not a Database"))?;
-        p.pool.close();
+        JSDatabase::with_payload(this, |p| p.pool.close())
+            .ok_or_else(|| ctx.throw_type("not a Database"))?;
         Ok(ZqValue::undefined())
     }
 }
