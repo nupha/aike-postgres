@@ -1,6 +1,6 @@
 [package]
 name = "aike_postgres"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "PostgreSQL access for JS/TS scripts as a zapi native extension for the aike runtime"
 authors = ["John Ray <996351336@qq.com>"]
