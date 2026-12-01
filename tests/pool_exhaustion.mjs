@@ -64,11 +64,29 @@ assert(beats > before, "event loop ticked while begin() waited for a connection"
 // `execute` holds the transaction mutex for the statement's duration, so
 // `savepoint()` waits for it. That wait must be asynchronous too: it used to
 // spin `block_on` on the JS thread for the whole statement.
+//
+// The statement has to be *running* before savepoint() is asked for, otherwise
+// the two race: if savepoint wins the mutex it returns immediately and there is
+// no wait to observe. Poll until the server reports our own pg_sleep backend.
 const tx = await db.begin();
-const slow = tx.execute("SELECT pg_sleep(0.6)");
+const slow = tx.execute("SELECT pg_sleep(2)");
+let running = false;
+for (let i = 0; i < 200; i++) {
+  const row = await db.queryOne(
+    "SELECT count(*)::int AS n FROM pg_stat_activity " +
+      "WHERE query LIKE '%pg_sleep(2)%' AND state = 'active'",
+  );
+  if (row.n > 0) {
+    running = true;
+    break;
+  }
+  await Aike.sleep(10);
+}
+assert(running, "the statement was running before savepoint() was asked for");
+
 const spBeats = beats;
 const sp = await withTimeout(tx.savepoint(), 10000, "savepoint behind pg_sleep");
-assert(beats - spBeats >= 2, "event loop ticked while savepoint() waited");
+assert(beats - spBeats >= 2, `event loop ticked while savepoint() waited (${beats - spBeats} ticks)`);
 await sp.release();
 await slow;
 await tx.commit();
