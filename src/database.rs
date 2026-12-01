@@ -211,6 +211,11 @@ impl JSDatabase {
         )
     }
 
+    /// Start a transaction. Asynchronous: checking out a pooled connection can
+    /// block for as long as the pool is exhausted, so waiting happens on the
+    /// module's runtime, never on the JS thread (a synchronous `block_on` here
+    /// deadlocks the whole event loop: the connections that would free the
+    /// pool are only released by JS continuations that can no longer run).
     #[zq_method]
     fn begin<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
@@ -218,14 +223,24 @@ impl JSDatabase {
             JSDatabase::with_payload(this, |p| (p.pool.clone(), p.safe_integers, p.strict))
                 .ok_or_else(|| ctx.throw_type("not a Database"))?;
 
-        let client = runtime()
-            .block_on(async { pool.get().await })
-            .map_err(|e| ctx.throw_type(&format!("failed to acquire connection: {e}")))?;
-        runtime()
-            .block_on(async { client.batch_execute("BEGIN").await })
-            .map_err(|e| throw_pg_error(ctx, PgError::db(&e)))?;
-
-        JSTransaction::new_instance(ctx, Transaction::new(client, safe_integers, strict))
+        promise_fut_on(
+            ctx,
+            async move {
+                let client = pool
+                    .get()
+                    .await
+                    .map_err(|e| PgError::other(format!("failed to acquire connection: {e}")))?;
+                client
+                    .batch_execute("BEGIN")
+                    .await
+                    .map_err(|e| PgError::db(&e))?;
+                Ok(Transaction::new(client, safe_integers, strict))
+            },
+            |cx, res| match res {
+                Ok(tx) => JSTransaction::new_instance(cx, tx),
+                Err(e) => Err(throw_pg_error(cx, e)),
+            },
+        )
     }
 
     #[zq_method(name = "close")]

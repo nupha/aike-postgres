@@ -94,7 +94,7 @@ assert(lists[0][0] === "sess-199", "ORDER BY updated_at DESC puts newest first")
 assert(writerRows.length === 4, "all writers completed");
 
 // Transaction cursor must also survive a second query on the same connection.
-const tx = db.begin();
+const tx = await db.begin();
 try {
   const outer = [];
   for await (const row of tx.query(

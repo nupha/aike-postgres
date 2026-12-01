@@ -19,7 +19,7 @@ await db.execute("DROP TABLE IF EXISTS ap_tx");
 await db.execute("CREATE TABLE ap_tx (id serial PRIMARY KEY, n int)");
 
 // commit persists
-let tx = db.begin();
+let tx = await db.begin();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 1);
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 2);
 await tx.commit();
@@ -27,16 +27,16 @@ let cnt = await db.queryOne("SELECT count(*)::int AS c FROM ap_tx");
 assert(cnt.c === 2, "commit persisted 2 rows");
 
 // rollback discards
-tx = db.begin();
+tx = await db.begin();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 3);
 await tx.rollback();
 cnt = await db.queryOne("SELECT count(*)::int AS c FROM ap_tx");
 assert(cnt.c === 2, "rollback discarded");
 
 // savepoint partial rollback
-tx = db.begin();
+tx = await db.begin();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 10);
-const sp = tx.savepoint();
+const sp = await tx.savepoint();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 20);
 await sp.rollback();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 30);
@@ -53,8 +53,8 @@ assert(
 );
 
 // release
-tx = db.begin();
-const sp2 = tx.savepoint();
+tx = await db.begin();
+const sp2 = await tx.savepoint();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 40);
 await sp2.release();
 await tx.commit();
@@ -62,7 +62,7 @@ cnt = await db.queryOne("SELECT count(*)::int AS c FROM ap_tx");
 assert(cnt.c === 5, "savepoint release keeps work");
 
 // tx.query / tx.queryOne see uncommitted rows on the same connection
-tx = db.begin();
+tx = await db.begin();
 await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 99);
 const one = await tx.queryOne("SELECT n FROM ap_tx WHERE n = $1", 99);
 assert(one.n === 99, "tx.queryOne sees own writes");
@@ -82,7 +82,7 @@ assert(cnt.c === 5, "rollback after mixed work");
 
 // tx methods throw after commit/rollback
 for (const end of ["commit", "rollback"]) {
-  tx = db.begin();
+  tx = await db.begin();
   await tx.execute("INSERT INTO ap_tx (n) VALUES ($1)", 50);
   await tx[end]();
   const calls = [

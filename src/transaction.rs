@@ -216,6 +216,11 @@ impl JSTransaction {
         )
     }
 
+    /// Create a savepoint. Asynchronous for the same reason as `Database.begin`:
+    /// it takes the transaction's statement mutex, and a synchronous
+    /// `runtime().block_on` would spin on the JS thread while an in-flight
+    /// statement owns that mutex — that statement can only finish from a JS
+    /// continuation, which the blocked event loop never runs.
     #[zq_method]
     fn savepoint<'a>(ctx: ZqCtx<'a>, cc: ZqCallInfo) -> Result<ZqValue<'a>, ZqError> {
         let this = cc.this();
@@ -227,18 +232,26 @@ impl JSTransaction {
         })
         .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         let name = format!("sp_{n}");
-        runtime()
-            .block_on(async {
-                let guard = inner.client.lock().await;
-                let client = guard.as_ref().ok_or_else(closed)?;
-                client
-                    .batch_execute(&format!("SAVEPOINT {name}"))
-                    .await
-                    .map_err(|e| PgError::db(&e))
-            })
-            .map_err(|e| throw_pg_error(ctx, e))?;
 
-        JSSavepoint::new_instance(ctx, Savepoint::new(name, inner.clone()))
+        promise_fut_on(
+            ctx,
+            {
+                let inner = inner.clone();
+                let name = name.clone();
+                async move {
+                    let guard = inner.client.lock().await;
+                    let client = guard.as_ref().ok_or_else(closed)?;
+                    client
+                        .batch_execute(&format!("SAVEPOINT {name}"))
+                        .await
+                        .map_err(|e| PgError::db(&e))
+                }
+            },
+            move |cx, res| match res {
+                Ok(()) => JSSavepoint::new_instance(cx, Savepoint::new(name, inner)),
+                Err(e) => Err(throw_pg_error(cx, e)),
+            },
+        )
     }
 }
 

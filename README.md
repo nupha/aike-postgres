@@ -8,7 +8,7 @@ See [types/postgres.d.ts](types/postgres.d.ts) for the module's type declearatio
 
 Every statement method comes in two flavors — pick one mode, then use the same three methods:
 
-|                                 | Autocommit ( `db = Database`)                                                                   | Transaction (`tx = db.begin()`)                                  |
+|                                 | Autocommit ( `db = Database`)                                                                   | Transaction (`tx = await db.begin()`)                            |
 | ------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | Statement methods               | `db.execute` / `db.query` / `db.queryOne`                                                       | `tx.execute` / `tx.query` / `tx.queryOne`                        |
 | Transaction scope               | one call = one statement = one implicit transaction (commits on success, rolls back on failure) | one `BEGIN` … `commit()` / `rollback()` covering every statement |
@@ -38,7 +38,7 @@ console.log(row.name, row.age);
 //
 // Transaction: several statements as one unit — all or nothing.
 //
-const tx = db.begin();
+const tx = await db.begin();
 try {
   await tx.execute("INSERT INTO users (name) VALUES ($1)", "bob");
   await tx.execute("INSERT INTO audit (msg) VALUES ($1)", "added bob");
@@ -127,11 +127,11 @@ if (u === null) console.log("no such user");
 
 ### Starting and ending a transaction
 
-- **Start**: `Database.begin()` checks out a dedicated pooled connection, issues `BEGIN`, and returns a `Transaction`.
+- **Start**: `await Database.begin()` checks out a dedicated pooled connection, issues `BEGIN`, and resolves with a `Transaction`.
 - **End**: `Transaction.commit()` or `Transaction.rollback()`. Both **return the connection to the pool**; any later call on that transaction throws `"transaction is already closed"`.
 
 ```ts
-const tx = db.begin();
+const tx = await db.begin();
 try {
   await tx.execute("INSERT INTO users (name) VALUES ($1)", "bob");
   await tx.execute("INSERT INTO audit (msg) VALUES ($1)", "added bob");
@@ -151,7 +151,7 @@ try {
 They run on the transaction's connection, so they **see the transaction's own uncommitted writes**, while `Database.*` calls on other connections see only committed data:
 
 ```ts
-const tx = db.begin(); // start transaction
+const tx = await db.begin(); // start transaction
 
 await tx.execute("INSERT INTO audit (msg) VALUES ('uncommitted')");
 
@@ -171,12 +171,12 @@ Statements inside one transaction are serialized on its single connection.
 
 ### `Transaction.savepoint()` — partial rollback
 
-`Transaction.savepoint()` returns a `Savepoint` with two methods: `Savepoint.rollback()` undoes everything since the savepoint; `Savepoint.release()` keeps the work and just drops the savepoint.
+`await Transaction.savepoint()` resolves with a `Savepoint` with two methods: `Savepoint.rollback()` undoes everything since the savepoint; `Savepoint.release()` keeps the work and just drops the savepoint.
 
 ```ts
-const tx = db.begin();
+const tx = await db.begin();
 await tx.execute("INSERT INTO audit (msg) VALUES ('kept')");
-const sp = tx.savepoint();
+const sp = await tx.savepoint();
 await tx.execute("INSERT INTO audit (msg) VALUES ('discarded')");
 await sp.rollback(); // undo everything since the savepoint
 await tx.commit(); // 'kept' persists, 'discarded' never happened
@@ -184,7 +184,7 @@ await tx.commit(); // 'kept' persists, 'discarded' never happened
 
 ### Multiple transactions: parallel, not queued
 
-Each `db.begin()` immediately checks out its own pooled connection — the module keeps no global transaction gate — so concurrent transactions run **in parallel**, and a second transaction's statements do **not** wait for the first one to commit:
+Each `await db.begin()` checks out a pooled connection of its own — the module keeps no global transaction gate — so concurrent transactions run **in parallel**, and a second transaction's statements do **not** wait for the first one to commit. Only an exhausted pool makes a `begin()` wait for a slot, and that wait is asynchronous.
 
 - `tx1.execute("SELECT pg_sleep(1.5)")` running concurrently with `tx2.execute(...)`: tx2 finished in ~14 ms while tx1 was still sleeping (verified against a live server).
 - Outcomes are independent: one transaction can commit while another stays open, and the other can still roll back.
@@ -192,7 +192,7 @@ Each `db.begin()` immediately checks out its own pooled connection — the modul
 
 Waiting happens only **inside PostgreSQL**, on row locks: if tx1 holds an uncommitted insert of a primary key and tx2 inserts the same key, tx2's statement blocks server-side until tx1 commits or rolls back — other statements of both transactions are unaffected. Opposite lock orders deadlock, and PostgreSQL resolves it by aborting one side with SQLSTATE `40P01` (surfaced as an error on that transaction's statement).
 
-Pool sizing is the real limit: each open transaction holds one connection until it ends, and `maxSize` caps the total. When transactions occupy the pool, other statements wait for a free connection — and `db.begin()` waits **synchronously, blocking the JS thread** — so provision at least as many slots as you keep concurrent transactions.
+Pool sizing is the real limit: each open transaction holds one connection until it ends, and `maxSize` caps the total. When transactions occupy the pool, other statements wait for a free connection — and `db.begin()` waits **asynchronously**, so the JS event loop keeps running and the wait ends as soon as a transaction commits or rolls back — so provision at least as many slots as you keep concurrent transactions.
 
 ## Type mapping (both modes)
 

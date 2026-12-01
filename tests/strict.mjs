@@ -51,7 +51,7 @@ assert(r.range, "pooled query mismatch -> RangeError");
 
 // Transactional path — this is what regressed: `strict` was not plumbed
 // through TxInner, so all three methods took the non-strict branch.
-const tx = db.begin();
+const tx = await db.begin();
 r = await capture(() => tx.execute("INSERT INTO ap_strict VALUES ($1), ($2)", 1));
 assert(!r.ok, "tx.execute mismatch throws");
 assert(r.range, "tx.execute mismatch -> RangeError");
@@ -71,7 +71,7 @@ await tx.rollback();
 
 // A correct count still works inside a transaction, so the check above is not
 // simply rejecting everything.
-const tx2 = db.begin();
+const tx2 = await db.begin();
 const ok = await tx2.execute("INSERT INTO ap_strict VALUES ($1)", 7);
 assert(ok.changes === 1, "tx.execute correct count still works");
 await tx2.commit();

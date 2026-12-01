@@ -72,9 +72,13 @@ declare module "postgres" {
 
     /**
      * Start a transaction: checks out a dedicated pooled connection and
-     * issues `BEGIN`. Synchronous — waits for a free connection.
+     * issues `BEGIN`.
+     *
+     * Resolves asynchronously, so waiting for a free connection never blocks
+     * the JS event loop: with a busy pool the promise settles when a
+     * connection is released, and other code keeps running in the meantime.
      */
-    begin(): Transaction;
+    begin(): Promise<Transaction>;
 
     close(): void;
   }
@@ -108,8 +112,13 @@ declare module "postgres" {
       ...bindings: unknown[]
     ): Promise<Row | null>;
 
-    /** Created by `Transaction.savepoint()`; synchronous. */
-    savepoint(): Savepoint;
+    /**
+     * Create a savepoint inside this transaction.
+     *
+     * Resolves asynchronously: if a statement of this transaction is still in
+     * flight, the call waits for it without blocking the JS event loop.
+     */
+    savepoint(): Promise<Savepoint>;
 
     /** End the transaction and return the connection to the pool. */
     commit(): Promise<void>;
