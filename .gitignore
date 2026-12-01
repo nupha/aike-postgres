@@ -6,3 +6,4 @@
 !types/**/
 !tests/
 !tests/**
+tests/postgres.aike
