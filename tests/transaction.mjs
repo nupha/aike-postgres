@@ -112,8 +112,8 @@ await db.execute("CREATE TABLE ap_tx_log (msg text)");
 await db.execute("CREATE TABLE ap_tx_dlk (n int PRIMARY KEY)");
 
 // each tx owns its own connection, so a slow tx does not queue the others
-const t1 = db.begin();
-const t2 = db.begin();
+const t1 = await db.begin();
+const t2 = await db.begin();
 const t0 = Date.now();
 const elapsed = {};
 const slow = (async () => {
@@ -150,8 +150,8 @@ const locked = await db.queryOne("SELECT count(*)::int AS c FROM ap_tx_conc");
 assert(locked.c === 1, "only the winning insert survives");
 
 // one tx commits while another is still open: outcomes are independent
-const ta = db.begin();
-const tb = db.begin();
+const ta = await db.begin();
+const tb = await db.begin();
 await ta.execute("INSERT INTO ap_tx_log (msg) VALUES ('a')");
 await tb.execute("INSERT INTO ap_tx_log (msg) VALUES ('b')");
 await tb.commit();
@@ -165,8 +165,8 @@ assert(
 );
 
 // opposite lock order deadlocks: exactly one side dies with SQLSTATE 40P01
-const d1 = db.begin();
-const d2 = db.begin();
+const d1 = await db.begin();
+const d2 = await db.begin();
 await d1.execute("INSERT INTO ap_tx_dlk VALUES (1)");
 await d2.execute("INSERT INTO ap_tx_dlk VALUES (2)");
 const settled = await Promise.allSettled([
