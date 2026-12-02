@@ -39,6 +39,7 @@ test: build
 	$(RUN) tests/batching.mjs
 	$(RUN) tests/strict.mjs
 	$(RUN) tests/pool_exhaustion.mjs
+	$(RUN) tests/ordering.mjs
 
 # Timings only, no assertions.
 bench: build

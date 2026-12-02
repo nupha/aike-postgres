@@ -167,7 +167,7 @@ await db.queryOne("SELECT count(*)::int AS c FROM audit");
 await tx.commit(); // end transaction
 ```
 
-Statements inside one transaction are serialized on its single connection.
+Statements inside one transaction run in the order you call them, and each one finishes before the next starts. You still have to `await` a statement before relying on its result — an un-awaited `tx.execute()` is not a barrier — but you never have to worry about two calls to the same transaction overtaking each other, even under concurrency.
 
 ### `Transaction.savepoint()` — partial rollback
 

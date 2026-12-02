@@ -60,36 +60,76 @@ await withTimeout(
 assert(finishedTx.length === 3, "all 3 concurrent transactions completed");
 assert(beats > before, "event loop ticked while begin() waited for a connection");
 
-// ── savepoint() behind an in-flight statement ──
-// `execute` holds the transaction mutex for the statement's duration, so
-// `savepoint()` waits for it. That wait must be asynchronous too: it used to
-// spin `block_on` on the JS thread for the whole statement.
+// ── a statement's call order is kept, and savepoint() waits off the loop ──
+// Two things used to be wrong here:
 //
-// The statement has to be *running* before savepoint() is asked for, otherwise
-// the two race: if savepoint wins the mutex it returns immediately and there is
-// no wait to observe. Poll until the server reports our own pg_sleep backend.
-const tx = await db.begin();
-const slow = tx.execute("SELECT pg_sleep(2)");
-let running = false;
-for (let i = 0; i < 200; i++) {
-  const row = await db.queryOne(
-    "SELECT count(*)::int AS n FROM pg_stat_activity " +
-      "WHERE query LIKE '%pg_sleep(2)%' AND state = 'active'",
-  );
-  if (row.n > 0) {
-    running = true;
-    break;
-  }
-  await Aike.sleep(10);
-}
-assert(running, "the statement was running before savepoint() was asked for");
+//  1. Order. Every method hands its work to the runtime's task pool, so which
+//     task reached the connection first was decided by the scheduler, not by the
+//     order of the calls. `tx.execute(x)` without an await could be overtaken by
+//     the next call: a savepoint() then landed *before* x, and rolling back to
+//     it undid the wrong rows (measured 3/30). The same race broke
+//     read-your-writes: `execute` then `queryOne` read a stale table 2/40 times.
+//  2. Blocking. savepoint() used to spin `block_on` on the JS thread while it
+//     waited, freezing the loop for the whole statement.
+//
+// Assert the outcome, not a timing artefact. Two contracts:
+//   * read-your-writes: a read must see a write issued (un-awaited) before it;
+//   * savepoint placement: a savepoint taken after an un-awaited write must sit
+//     *after* it, so rolling back to it keeps that row.
+//
+// Both need concurrency to be exercised: with one quiet connection the task pool
+// usually happens to run things in order, so the race hides (measured 0/60
+// serially but 12/150 with six workers on the unfixed build).
+await db.execute("DROP TABLE IF EXISTS ap_order");
+await db.execute("CREATE TABLE ap_order (id int, tag int)");
 
+const WORKERS = 6;
+const ROUNDS = 10;
+let rywBad = 0;
+let orderBad = 0;
+
+async function orderWorker(w) {
+  for (let r = 0; r < ROUNDS; r++) {
+    const tx = await db.begin();
+    tx.execute("INSERT INTO ap_order VALUES ($1, $2)", w * 100000 + r, r);
+    const seen = await tx.queryOne(
+      "SELECT count(*)::int AS n FROM ap_order WHERE id = $1",
+      w * 100000 + r,
+    );
+    if (seen.n !== 1) rywBad++;
+    await tx.commit();
+
+    const tx2 = await db.begin();
+    tx2.execute("INSERT INTO ap_order VALUES ($1, $2)", 9000000 + w * 100000 + r, r);
+    const sp = await tx2.savepoint();
+    await tx2.execute("INSERT INTO ap_order VALUES ($1, $2)", 8000000 + w * 100000 + r, r);
+    await sp.rollback();
+    await tx2.commit();
+    const keep = await db.queryOne(
+      "SELECT count(*)::int AS n FROM ap_order WHERE id = $1",
+      9000000 + w * 100000 + r,
+    );
+    if (keep.n !== 1) orderBad++;
+  }
+}
+
+await Promise.all(Array.from({ length: WORKERS }, (_, w) => orderWorker(w)));
+const orderRuns = WORKERS * ROUNDS;
+assert(rywBad === 0, `read-your-writes held under concurrency (${rywBad}/${orderRuns} stale)`);
+assert(orderBad === 0, `savepoints landed in call order (${orderBad}/${orderRuns} misplaced)`);
+
+// The wait itself must still be asynchronous: with a 0.6 s statement queued
+// ahead, the heartbeat has to tick while savepoint() waits for its turn.
+const tx = await db.begin();
+const slow = tx.execute("SELECT pg_sleep(0.6)");
 const spBeats = beats;
 const sp = await withTimeout(tx.savepoint(), 10000, "savepoint behind pg_sleep");
 assert(beats - spBeats >= 2, `event loop ticked while savepoint() waited (${beats - spBeats} ticks)`);
 await sp.release();
 await slow;
 await tx.commit();
+
+await db.execute("DROP TABLE IF EXISTS ap_order");
 
 clearInterval(heartbeat);
 await db.close();
