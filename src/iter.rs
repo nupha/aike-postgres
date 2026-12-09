@@ -21,7 +21,7 @@ use zuqe_zapi::*;
 
 use crate::{
     util,
-    value::{bind_params, read_values, PgError, PgParam, PgVal},
+    value::{PgError, PgParam, PgVal, bind_params, read_values},
 };
 
 /// Rows handed over per channel message.

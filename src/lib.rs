@@ -7,7 +7,7 @@
 //! Unlike aike-sqlite there is **no per-connection worker thread**: tokio-postgres
 //! clients are async and multiplexed by a shared multi-threaded tokio runtime,
 //! and `deadpool-postgres` owns the connection pool. The JS bridge is zapi's
-//! `promise_fut_on` (the future runs on the runtime, no per-call OS thread) and,
+//! `promise_from_result_slot` (the future runs on the runtime, no per-call OS thread) and,
 //! for streaming queries, a wake-aware channel driving an async iterator —
 //! rows cross it in batches, mirroring aike-sqlite's `FetchRows` protocol.
 
@@ -20,8 +20,8 @@ mod value;
 use std::{future::Future, sync::OnceLock};
 
 use tokio::runtime::{Builder, Runtime};
-use zuqe_zapi::{ZqCtx, ZqError, ZqValue};
 use zuqe_zapi::macros::zq_module;
+use zuqe_zapi::{ZqCtx, ZqError, ZqPromiseKeepAlive, ZqValue};
 
 use value::PgError;
 
@@ -51,13 +51,14 @@ where
     F: Future<Output = Result<T, PgError>> + Send + 'static,
     C: for<'b> FnOnce(ZqCtx<'b>, Result<T, PgError>) -> Result<ZqValue<'b>, ZqError> + 'static,
 {
-    ctx.promise_fut_on(
-        fut,
-        |fut| {
-            runtime().spawn(fut);
-        },
-        convert,
-    )
+    // `convert` owns the `Result` mapping, so the slot carries it whole: the
+    // engine's own `E: Display` path would flatten SQLSTATE codes into text.
+    let slot = ctx.new_result_slot::<Result<T, PgError>>()?;
+    let producer = slot.clone();
+    runtime().spawn(async move {
+        let _ = producer.commit_box(fut.await);
+    });
+    ctx.promise_from_result_slot(slot, ZqPromiseKeepAlive::Always, &[], convert)
 }
 
 #[zq_module(

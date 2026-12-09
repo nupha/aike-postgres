@@ -4,22 +4,22 @@
 //! Database class: owns a `deadpool-postgres` pool and the statement methods.
 //!
 //! No worker thread — every method drives its own async work on the module's
-//! shared tokio runtime, bridged to JS through `promise_fut_on` (one-shot) or a
+//! shared tokio runtime, bridged to JS through `promise_from_result_slot` (one-shot) or a
 //! wake-aware channel (streaming `query`). `query` only has to hand `iter`'s
 //! `stream_query` a client; the prepare-and-stream protocol lives in one place,
 //! shared with the transaction path.
 
 use deadpool_postgres::{Manager, Pool, Runtime};
-use tokio_postgres::{types::ToSql, NoTls};
-use zuqe_zapi::*;
+use tokio_postgres::{NoTls, types::ToSql};
 use zuqe_zapi::macros::{zq_class, zq_class_impl, zq_method};
+use zuqe_zapi::*;
 
 use crate::{
-    iter::{stream_query, IterMsg, PgIter},
+    iter::{IterMsg, PgIter, stream_query},
     promise_fut_on, runtime,
     transaction::{JSTransaction, Transaction},
     util::{build_row, js_args_to_pg, throw_pg_error},
-    value::{bind_params, read_values, row_names, PgError, PgParam, PgVal},
+    value::{PgError, PgParam, PgVal, bind_params, read_values, row_names},
 };
 
 pub(crate) struct DatabasePayload {

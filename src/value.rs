@@ -14,8 +14,8 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use half::f16;
 use serde_json::Value as Json;
 use tokio_postgres::{
-    types::{Format, FromSql, IsNull, Kind, ToSql, Type},
     Row,
+    types::{Format, FromSql, IsNull, Kind, ToSql, Type},
 };
 use uuid::Uuid;
 

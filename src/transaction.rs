@@ -14,21 +14,21 @@
 //! in how they obtain it, and share `iter::stream_query` for streaming.
 
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
     Arc, Mutex as StdMutex,
+    atomic::{AtomicU32, Ordering},
 };
 
 use deadpool_postgres::Client;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{Mutex, oneshot};
 use tokio_postgres::types::ToSql;
-use zuqe_zapi::*;
 use zuqe_zapi::macros::{zq_class, zq_class_impl, zq_method};
+use zuqe_zapi::*;
 
 use crate::{
-    iter::{stream_query, IterMsg, PgIter},
+    iter::{IterMsg, PgIter, stream_query},
     promise_fut_on, runtime,
     util::{build_row, js_args_to_pg, throw_pg_error},
-    value::{bind_params, read_values, row_names, PgError, PgVal},
+    value::{PgError, PgVal, bind_params, read_values, row_names},
 };
 
 pub(crate) struct TxInner {
@@ -148,9 +148,7 @@ impl JSTransaction {
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
 
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
 
         promise_fut_on(
             ctx,
@@ -199,9 +197,7 @@ impl JSTransaction {
         let params = js_args_to_pg(ctx, &cc, 1)?;
 
         let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
         runtime().spawn(async move {
             if let Some(p) = prev {
                 let _ = p.await;
@@ -233,9 +229,7 @@ impl JSTransaction {
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
 
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
 
         promise_fut_on(
             ctx,
@@ -285,9 +279,7 @@ impl JSTransaction {
         };
         // The end of the transaction is itself queued: everything called before
         // it must run first, and nothing may be added after it.
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
         inner.close_link();
 
         promise_fut_on(
@@ -331,9 +323,7 @@ impl JSTransaction {
         })
         .ok_or_else(|| ctx.throw_type("not a Transaction"))?;
         let name = format!("sp_{n}");
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
 
         promise_fut_on(
             ctx,
@@ -389,9 +379,7 @@ impl JSSavepoint {
         let this = cc.this();
         let (inner, name) = JSSavepoint::with_payload(this, |p| (p.inner.clone(), p.name.clone()))
             .ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
         promise_fut_on(
             ctx,
             async move {
@@ -418,9 +406,7 @@ impl JSSavepoint {
         let this = cc.this();
         let (inner, name) = JSSavepoint::with_payload(this, |p| (p.inner.clone(), p.name.clone()))
             .ok_or_else(|| ctx.throw_type("not a Savepoint"))?;
-        let (prev, slot) = inner
-            .claim()
-            .ok_or_else(|| throw_pg_error(ctx, closed()))?;
+        let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
         promise_fut_on(
             ctx,
             async move {
