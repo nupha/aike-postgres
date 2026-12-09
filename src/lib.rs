@@ -16,6 +16,7 @@ mod iter;
 mod transaction;
 mod util;
 mod value;
+mod wake;
 
 use std::{future::Future, sync::OnceLock};
 
@@ -56,7 +57,7 @@ where
     let slot = ctx.new_result_slot::<Result<T, PgError>>()?;
     let producer = slot.clone();
     runtime().spawn(async move {
-        let _ = producer.commit_box(fut.await);
+        let _ = producer.commit(fut.await);
     });
     ctx.promise_from_result_slot(slot, ZqPromiseKeepAlive::Always, &[], convert)
 }

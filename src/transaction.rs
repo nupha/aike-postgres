@@ -196,7 +196,7 @@ impl JSTransaction {
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
 
-        let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
+        let (tx, rx) = crate::wake::wake_channel::<IterMsg>(ctx);
         let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
         runtime().spawn(async move {
             if let Some(p) = prev {

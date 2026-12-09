@@ -14,6 +14,7 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
 };
 
+use crate::wake::WakeSender;
 use deadpool_postgres::Client;
 use futures_util::StreamExt;
 use tokio_postgres::types::ToSql;
@@ -74,7 +75,7 @@ pub(crate) async fn stream_query(
     sql: String,
     params: Vec<PgParam>,
     strict: bool,
-    tx: &ZqWakeSender<IterMsg>,
+    tx: &WakeSender<IterMsg>,
 ) {
     // The inner block exists only to let the body use `?`: everything it can
     // fail at is reported on the channel rather than to the caller.

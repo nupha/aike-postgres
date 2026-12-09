@@ -175,7 +175,7 @@ impl JSDatabase {
         let sql = cc.arg(0).string_read_utf8(ctx)?;
         let params = js_args_to_pg(ctx, &cc, 1)?;
 
-        let (tx, rx) = ctx.make_wake_channel::<IterMsg>();
+        let (tx, rx) = crate::wake::wake_channel::<IterMsg>(ctx);
         runtime().spawn(async move {
             match pool.get().await {
                 Ok(client) => stream_query(&client, sql, params, strict, &tx).await,
