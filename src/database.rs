@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2026 John Ray <996351336@qq.com>
 
-//! Database class: owns a `deadpool-postgres` pool and the statement methods.
-//!
-//! No worker thread — every method drives its own async work on the module's
-//! shared tokio runtime, bridged to JS through `promise_from_result_slot` (one-shot) or a
-//! wake-aware channel (streaming `query`). `query` only has to hand `iter`'s
-//! `stream_query` a client; the prepare-and-stream protocol lives in one place,
-//! shared with the transaction path.
-
 use deadpool_postgres::{Manager, Pool, Runtime};
 use tokio_postgres::{NoTls, types::ToSql};
 use zuqe_zapi::macros::{zq_class, zq_class_impl, zq_method};
@@ -16,7 +8,7 @@ use zuqe_zapi::*;
 
 use crate::{
     iter::{IterMsg, PgIter, stream_query},
-    promise_fut_on, runtime,
+    promise_fut_on, tokio_rt,
     transaction::{JSTransaction, Transaction},
     util::{build_row, js_args_to_pg, throw_pg_error},
     value::{PgError, PgParam, PgVal, bind_params, read_values, row_names},
@@ -176,7 +168,7 @@ impl JSDatabase {
         let params = js_args_to_pg(ctx, &cc, 1)?;
 
         let (tx, rx) = crate::wake::wake_channel::<IterMsg>(ctx);
-        runtime().spawn(async move {
+        tokio_rt().spawn(async move {
             match pool.get().await {
                 Ok(client) => stream_query(&client, sql, params, strict, &tx).await,
                 Err(e) => {

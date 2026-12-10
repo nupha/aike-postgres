@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2026 John Ray <996351336@qq.com>
 
-//! aike-postgres — a zuqe zapi extension module exposing PostgreSQL access to
-//! JS/TS scripts through `deadpool-postgres` + `tokio-postgres`.
-//!
-//! Unlike aike-sqlite there is **no per-connection worker thread**: tokio-postgres
-//! clients are async and multiplexed by a shared multi-threaded tokio runtime,
-//! and `deadpool-postgres` owns the connection pool. The JS bridge is zapi's
-//! `promise_from_result_slot` (the future runs on the runtime, no per-call OS thread) and,
-//! for streaming queries, a wake-aware channel driving an async iterator —
-//! rows cross it in batches, mirroring aike-sqlite's `FetchRows` protocol.
-
 mod database;
 mod iter;
 mod transaction;
@@ -21,14 +11,13 @@ mod wake;
 use std::{future::Future, sync::OnceLock};
 
 use tokio::runtime::{Builder, Runtime};
-use zuqe_zapi::macros::zq_module;
-use zuqe_zapi::{ZqCtx, ZqError, ZqPromiseKeepAlive, ZqValue};
+use zuqe_zapi::{ZqCtx, ZqError, ZqPromiseKeepAlive, ZqValue, macros::zq_module};
 
 use value::PgError;
 
 /// The module's shared tokio runtime. All async DB work is driven here; the
 /// runtime's worker threads own every socket. Created lazily on first use.
-pub(crate) fn runtime() -> &'static Runtime {
+pub(crate) fn tokio_rt() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| {
         Builder::new_multi_thread()
@@ -54,12 +43,15 @@ where
 {
     // `convert` owns the `Result` mapping, so the slot carries it whole: the
     // engine's own `E: Display` path would flatten SQLSTATE codes into text.
-    let slot = ctx.new_result_slot::<Result<T, PgError>>()?;
-    let producer = slot.clone();
-    runtime().spawn(async move {
-        let _ = producer.commit(fut.await);
+    let (promise, slot) = ctx.promise_with_result_slot::<Result<T, PgError>, _>(
+        ZqPromiseKeepAlive::Always,
+        &[],
+        convert,
+    )?;
+    tokio_rt().spawn(async move {
+        let _ = slot.commit(fut.await);
     });
-    ctx.promise_from_result_slot(slot, ZqPromiseKeepAlive::Always, &[], convert)
+    Ok(promise)
 }
 
 #[zq_module(

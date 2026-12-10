@@ -26,7 +26,7 @@ use zuqe_zapi::*;
 
 use crate::{
     iter::{IterMsg, PgIter, stream_query},
-    promise_fut_on, runtime,
+    promise_fut_on, tokio_rt,
     util::{build_row, js_args_to_pg, throw_pg_error},
     value::{PgError, PgVal, bind_params, read_values, row_names},
 };
@@ -198,7 +198,7 @@ impl JSTransaction {
 
         let (tx, rx) = crate::wake::wake_channel::<IterMsg>(ctx);
         let (prev, slot) = inner.claim().ok_or_else(|| throw_pg_error(ctx, closed()))?;
-        runtime().spawn(async move {
+        tokio_rt().spawn(async move {
             if let Some(p) = prev {
                 let _ = p.await;
             }
